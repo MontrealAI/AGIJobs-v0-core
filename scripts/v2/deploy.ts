@@ -1,0 +1,577 @@
+import { ethers, run, network, artifacts } from 'hardhat';
+import { writeFileSync } from 'fs';
+import { join } from 'path';
+import { AGIALPHA, AGIALPHA_DECIMALS } from '../constants';
+import { loadEnsConfig } from '../config';
+
+// rudimentary CLI flag parser
+function parseArgs() {
+  const argv = process.argv.slice(2);
+  const args: Record<string, string | boolean> = {};
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg.startsWith('--')) {
+      const key = arg.slice(2);
+      const next = argv[i + 1];
+      if (next && !next.startsWith('--')) {
+        args[key] = next;
+        i++;
+      } else {
+        args[key] = true;
+      }
+    }
+  }
+  return args;
+}
+
+async function verify(address: string, args: any[] = []) {
+  try {
+    await run('verify:verify', {
+      address,
+      constructorArguments: args,
+    });
+  } catch (err) {
+    console.error(`verification failed for ${address}`, err);
+  }
+}
+
+async function main() {
+  const [deployer] = await ethers.getSigners();
+  const args = parseArgs();
+  const getArg = (key: string): string | boolean | undefined => {
+    if (Object.prototype.hasOwnProperty.call(args, key)) {
+      return args[key];
+    }
+    const lower = key.toLowerCase();
+    if (lower !== key && Object.prototype.hasOwnProperty.call(args, lower)) {
+      return args[lower];
+    }
+    const envKey = `ONECLICK_${key
+      .replace(/([A-Z])/g, '_$1')
+      .replace(/__/g, '_')
+      .toUpperCase()}`;
+    if (process.env[envKey] !== undefined) {
+      return process.env[envKey];
+    }
+    return undefined;
+  };
+
+  const governanceArg = getArg('governance');
+  const governance =
+    typeof governanceArg === 'string' ? governanceArg : deployer.address;
+  const governanceSigner = await ethers.getSigner(governance);
+
+  const { config: ensConfig } = loadEnsConfig({
+    network: network.name,
+    chainId: network.config?.chainId,
+  });
+  const roots = ensConfig.roots || {};
+  const agentRootNode = roots.agent?.node;
+  const clubRootNode = roots.club?.node;
+  if (!ensConfig.registry || !agentRootNode || !clubRootNode) {
+    throw new Error(
+      'ENS configuration must include registry and agent/club root nodes'
+    );
+  }
+  const nameWrapperAddress = ensConfig.nameWrapper || ethers.ZeroAddress;
+
+  let tokenAddress = AGIALPHA;
+  let tokenDecimals: number | undefined;
+  try {
+    const token = await ethers.getContractAt(
+      ['function decimals() view returns (uint8)'],
+      tokenAddress,
+    );
+    tokenDecimals = Number(await token.decimals());
+    tokenAddress = await token.getAddress();
+  } catch (error) {
+    if (network.name === 'hardhat') {
+      const agiArtifact = await artifacts.readArtifact(
+        'contracts/test/AGIALPHAToken.sol:AGIALPHAToken',
+      );
+      await network.provider.send('hardhat_setCode', [
+        AGIALPHA,
+        agiArtifact.deployedBytecode,
+      ]);
+      const [defaultSigner] = await ethers.getSigners();
+      const ownerSlot = ethers.toBeHex(5, 32);
+      const ownerValue = ethers.zeroPadValue(defaultSigner.address, 32);
+      await network.provider.send('hardhat_setStorageAt', [
+        AGIALPHA,
+        ownerSlot,
+        ownerValue,
+      ]);
+      tokenDecimals = AGIALPHA_DECIMALS;
+      tokenAddress = AGIALPHA;
+      console.warn(
+        `⚠️  AGIALPHA token not available on ${network.name}; injected mock bytecode at ${tokenAddress}`,
+      );
+    } else {
+      throw error;
+    }
+  }
+  if (tokenDecimals !== 18) {
+    throw new Error(`AGIALPHA token must have 18 decimals, got ${tokenDecimals}`);
+  }
+
+  // -------------------------------------------------------------------------
+  // staking token: fixed to canonical AGIALPHA address
+  // -------------------------------------------------------------------------
+
+  const Stake = await ethers.getContractFactory(
+    'contracts/v2/StakeManager.sol:StakeManager'
+  );
+  const treasuryArg = getArg('treasury');
+  const treasury =
+    typeof treasuryArg === 'string' ? treasuryArg : ethers.ZeroAddress;
+  const stake = await Stake.deploy(
+    0,
+    0,
+    0,
+    treasury,
+    ethers.ZeroAddress,
+    ethers.ZeroAddress,
+    governance
+  );
+  await stake.waitForDeployment();
+
+  const Registry = await ethers.getContractFactory(
+    'contracts/v2/JobRegistry.sol:JobRegistry'
+  );
+  const registry = await Registry.deploy(
+    ethers.ZeroAddress,
+    await stake.getAddress(),
+    ethers.ZeroAddress,
+    ethers.ZeroAddress,
+    ethers.ZeroAddress,
+    ethers.ZeroAddress,
+    ethers.ZeroAddress,
+    0,
+    0,
+    [],
+    governance
+  );
+  await registry.waitForDeployment();
+
+  const TaxPolicy = await ethers.getContractFactory(
+    'contracts/v2/TaxPolicy.sol:TaxPolicy'
+  );
+  const tax = await TaxPolicy.deploy(
+    'ipfs://policy',
+    'All taxes on participants; contract and owner exempt'
+  );
+  await tax.waitForDeployment();
+
+  const Validation = await ethers.getContractFactory(
+    'contracts/v2/ValidationModule.sol:ValidationModule'
+  );
+  const validation = await Validation.deploy(
+    await registry.getAddress(),
+    await stake.getAddress(),
+    60,
+    60,
+    3,
+    5,
+    []
+  );
+  await validation.waitForDeployment();
+
+  // Single ReputationEngine implementation deployed from contracts/v2/ReputationEngine.sol
+  const Reputation = await ethers.getContractFactory(
+    'contracts/v2/ReputationEngine.sol:ReputationEngine'
+  );
+  const reputation = await Reputation.deploy(await stake.getAddress());
+  await reputation.waitForDeployment();
+
+  const Identity = await ethers.getContractFactory(
+    'contracts/v2/IdentityRegistry.sol:IdentityRegistry'
+  );
+  const identity = await Identity.deploy(
+    ethers.ZeroAddress,
+    ethers.ZeroAddress,
+    await reputation.getAddress(),
+    ethers.ZeroHash,
+    ethers.ZeroHash
+  );
+  await identity.waitForDeployment();
+  await identity.setENS(ensConfig.registry);
+  if (nameWrapperAddress !== ethers.ZeroAddress) {
+    await identity.setNameWrapper(nameWrapperAddress);
+  }
+  await identity.setAgentRootNode(agentRootNode);
+  await identity.setClubRootNode(clubRootNode);
+
+  const Attestation = await ethers.getContractFactory(
+    'contracts/v2/AttestationRegistry.sol:AttestationRegistry'
+  );
+  const attestation = await Attestation.deploy(
+    ensConfig.registry,
+    nameWrapperAddress
+  );
+  await attestation.waitForDeployment();
+  await identity.setAttestationRegistry(await attestation.getAddress());
+  await registry
+    .connect(governanceSigner)
+    .setIdentityRegistry(await identity.getAddress());
+  await validation.setIdentityRegistry(await identity.getAddress());
+
+  const NFT = await ethers.getContractFactory(
+    'contracts/v2/modules/CertificateNFT.sol:CertificateNFT'
+  );
+  const nft = await NFT.deploy('Cert', 'CERT');
+  await nft.waitForDeployment();
+
+  const Dispute = await ethers.getContractFactory(
+    'contracts/v2/modules/DisputeModule.sol:DisputeModule'
+  );
+  const appealFeeArg = getArg('appealFee');
+  const appealFee = ethers.parseUnits(
+    typeof appealFeeArg === 'string' ? appealFeeArg : '0',
+    AGIALPHA_DECIMALS
+  );
+  const disputeWindowArg = getArg('disputeWindow');
+  const disputeWindow =
+    typeof disputeWindowArg === 'string' ? Number(disputeWindowArg) : 0;
+  const moderatorArg = getArg('moderator');
+  const moderator =
+    typeof moderatorArg === 'string' ? moderatorArg : ethers.ZeroAddress;
+  const dispute = await Dispute.deploy(
+    await registry.getAddress(),
+    appealFee,
+    disputeWindow,
+    ethers.ZeroAddress,
+    governance
+  );
+  await dispute.waitForDeployment();
+  const Committee = await ethers.getContractFactory(
+    'contracts/v2/ArbitratorCommittee.sol:ArbitratorCommittee'
+  );
+  const committee = await Committee.deploy(
+    await registry.getAddress(),
+    await dispute.getAddress()
+  );
+  await committee.waitForDeployment();
+  await dispute.setCommittee(await committee.getAddress());
+
+  const FeePool = await ethers.getContractFactory(
+    'contracts/v2/FeePool.sol:FeePool'
+  );
+  const burnPctArg = getArg('burnPct');
+  const burnPct =
+    typeof burnPctArg === 'string' ? Number(burnPctArg) : 0;
+  const feePool = await FeePool.deploy(
+    await stake.getAddress(),
+    burnPct,
+    treasury,
+    await tax.getAddress()
+  );
+  await feePool.waitForDeployment();
+
+  const PlatformRegistry = await ethers.getContractFactory(
+    'contracts/v2/PlatformRegistry.sol:PlatformRegistry'
+  );
+  const minPlatformStakeArg = getArg('minPlatformStake');
+  const minPlatformStake = ethers.parseUnits(
+    typeof minPlatformStakeArg === 'string' ? minPlatformStakeArg : '1000',
+    AGIALPHA_DECIMALS
+  );
+  const platformRegistry = await PlatformRegistry.deploy(
+    await stake.getAddress(),
+    await reputation.getAddress(),
+    minPlatformStake
+  );
+  await platformRegistry.waitForDeployment();
+
+  const JobRouter = await ethers.getContractFactory(
+    'contracts/v2/modules/JobRouter.sol:JobRouter'
+  );
+  const jobRouter = await JobRouter.deploy(await platformRegistry.getAddress());
+  await jobRouter.waitForDeployment();
+
+  const PlatformIncentives = await ethers.getContractFactory(
+    'contracts/v2/PlatformIncentives.sol:PlatformIncentives'
+  );
+  const incentives = await PlatformIncentives.deploy(
+    await stake.getAddress(),
+    await platformRegistry.getAddress(),
+    await jobRouter.getAddress()
+  );
+  await incentives.waitForDeployment();
+
+  const Installer = await ethers.getContractFactory(
+    'contracts/v2/ModuleInstaller.sol:ModuleInstaller'
+  );
+  const installer = await Installer.deploy();
+  await installer.waitForDeployment();
+  await installer.transferOwnership(governance);
+
+  await registry.setGovernance(await installer.getAddress());
+  await stake.setGovernance(await installer.getAddress());
+  await validation.transferOwnership(await installer.getAddress());
+  await reputation.transferOwnership(await installer.getAddress());
+  await dispute.transferOwnership(await installer.getAddress());
+  await nft.transferOwnership(await installer.getAddress());
+  await incentives.transferOwnership(await installer.getAddress());
+  await platformRegistry.transferOwnership(await installer.getAddress());
+  await jobRouter.transferOwnership(await installer.getAddress());
+  await feePool.transferOwnership(await installer.getAddress());
+  await tax.transferOwnership(await installer.getAddress());
+  await identity.transferOwnership(await installer.getAddress());
+
+  if (network.name === 'hardhat') {
+    const installerAddress = await installer.getAddress();
+    await network.provider.send('hardhat_impersonateAccount', [installerAddress]);
+    const installerSigner = await ethers.getSigner(installerAddress);
+    try {
+      await network.provider.send('hardhat_setBalance', [
+        installerAddress,
+        ethers.toBeHex(ethers.parseEther('1')),
+      ]);
+      await identity.connect(installerSigner).acceptOwnership();
+      try {
+        await tax.connect(installerSigner).acceptOwnership();
+      } catch (taxError) {
+        console.warn('⚠️  Unable to auto-accept TaxPolicy ownership', taxError);
+      }
+    } finally {
+      await network.provider.send('hardhat_stopImpersonatingAccount', [installerAddress]);
+    }
+  }
+
+  await installer
+    .connect(governanceSigner)
+    .initialize(
+      await registry.getAddress(),
+      await stake.getAddress(),
+      await validation.getAddress(),
+      await reputation.getAddress(),
+      await dispute.getAddress(),
+      await nft.getAddress(),
+      await incentives.getAddress(),
+      await platformRegistry.getAddress(),
+      await jobRouter.getAddress(),
+      await feePool.getAddress(),
+      await tax.getAddress(),
+      await identity.getAddress(),
+      clubRootNode,
+      agentRootNode,
+      ethers.ZeroHash,
+      ethers.ZeroHash,
+      []
+    );
+
+  await committee.transferOwnership(governance);
+  await attestation.transferOwnership(governance);
+
+  const feePctArg = getArg('feePct');
+  const feePct = typeof feePctArg === 'string' ? Number(feePctArg) : 5;
+  await registry.connect(governanceSigner).setFeePct(feePct);
+
+  await feePool.connect(governanceSigner).setBurnPct(burnPct);
+
+  const minStakeArg = getArg('minStake');
+  const minStake = ethers.parseUnits(
+    typeof minStakeArg === 'string' ? minStakeArg : '0',
+    AGIALPHA_DECIMALS
+  );
+  await stake.connect(governanceSigner).setMinStake(minStake);
+
+  const ensureContract = async (addr: string, name: string) => {
+    if ((await ethers.provider.getCode(addr)) === '0x') {
+      throw new Error(`${name} must be a deployed contract`);
+    }
+  };
+
+  await Promise.all([
+    ensureContract(await registry.getAddress(), 'JobRegistry'),
+    ensureContract(await stake.getAddress(), 'StakeManager'),
+    ensureContract(await validation.getAddress(), 'ValidationModule'),
+    ensureContract(await dispute.getAddress(), 'DisputeModule'),
+    ensureContract(await platformRegistry.getAddress(), 'PlatformRegistry'),
+    ensureContract(await feePool.getAddress(), 'FeePool'),
+    ensureContract(await reputation.getAddress(), 'ReputationEngine'),
+    ensureContract(await attestation.getAddress(), 'AttestationRegistry'),
+  ]);
+
+  const SystemPause = await ethers.getContractFactory(
+    'contracts/v2/SystemPause.sol:SystemPause'
+  );
+  const pause = await SystemPause.deploy(
+    await registry.getAddress(),
+    await stake.getAddress(),
+    await validation.getAddress(),
+    await dispute.getAddress(),
+    await platformRegistry.getAddress(),
+    await feePool.getAddress(),
+    await reputation.getAddress(),
+    await committee.getAddress(),
+    governance
+  );
+  await pause.waitForDeployment();
+  const pauseAddress = await pause.getAddress();
+  await registry.connect(governanceSigner).setPauser(pauseAddress);
+  await stake.connect(governanceSigner).setPauser(pauseAddress);
+  await validation.connect(governanceSigner).setPauser(pauseAddress);
+  await dispute.connect(governanceSigner).setPauser(pauseAddress);
+  await platformRegistry.connect(governanceSigner).setPauser(pauseAddress);
+  await feePool.connect(governanceSigner).setPauser(pauseAddress);
+  await reputation.connect(governanceSigner).setPauser(pauseAddress);
+  await committee.connect(governanceSigner).setPauser(pauseAddress);
+  await stake.connect(governanceSigner).setGovernance(governance);
+  await registry.connect(governanceSigner).setGovernance(governance);
+
+  console.log('JobRegistry deployed to:', await registry.getAddress());
+  console.log('ValidationModule:', await validation.getAddress());
+  console.log('StakeManager:', await stake.getAddress());
+  console.log('ReputationEngine:', await reputation.getAddress());
+  console.log('AttestationRegistry:', await attestation.getAddress());
+  console.log('IdentityRegistry:', await identity.getAddress());
+  console.log('SystemPause:', await pause.getAddress());
+  let activeDispute = await dispute.getAddress();
+  if (typeof args.arbitrator === 'string') {
+    const Kleros = await ethers.getContractFactory(
+      'contracts/v2/modules/KlerosDisputeModule.sol:KlerosDisputeModule'
+    );
+    const kleros = await Kleros.deploy(
+      await registry.getAddress(),
+      args.arbitrator,
+      governance
+    );
+    await kleros.waitForDeployment();
+    await registry
+      .connect(governanceSigner)
+      .setDisputeModule(await kleros.getAddress());
+    activeDispute = await kleros.getAddress();
+    console.log('KlerosDisputeModule:', activeDispute);
+  } else {
+    console.log('DisputeModule:', activeDispute);
+  }
+  console.log('CertificateNFT:', await nft.getAddress());
+  console.log('TaxPolicy:', await tax.getAddress());
+  console.log('FeePool:', await feePool.getAddress());
+  console.log('PlatformRegistry:', await platformRegistry.getAddress());
+  console.log('JobRouter:', await jobRouter.getAddress());
+  console.log('PlatformIncentives:', await incentives.getAddress());
+
+  const addresses = {
+    token: tokenAddress,
+    stakeManager: await stake.getAddress(),
+    jobRegistry: await registry.getAddress(),
+    validationModule: await validation.getAddress(),
+    reputationEngine: await reputation.getAddress(),
+    disputeModule: activeDispute,
+    certificateNFT: await nft.getAddress(),
+    taxPolicy: await tax.getAddress(),
+    feePool: await feePool.getAddress(),
+    platformRegistry: await platformRegistry.getAddress(),
+    jobRouter: await jobRouter.getAddress(),
+    platformIncentives: await incentives.getAddress(),
+    identityRegistry: await identity.getAddress(),
+    attestationRegistry: await attestation.getAddress(),
+    systemPause: await pause.getAddress(),
+  };
+
+  writeFileSync(
+    join(__dirname, '..', '..', 'docs', 'deployment-addresses.json'),
+    JSON.stringify(addresses, null, 2)
+  );
+
+  await verify(await stake.getAddress(), [
+    0,
+    0,
+    0,
+    treasury,
+    ethers.ZeroAddress,
+    ethers.ZeroAddress,
+    governance,
+  ]);
+  await verify(await registry.getAddress(), [
+    ethers.ZeroAddress,
+    await stake.getAddress(),
+    ethers.ZeroAddress,
+    ethers.ZeroAddress,
+    ethers.ZeroAddress,
+    ethers.ZeroAddress,
+    ethers.ZeroAddress,
+    0,
+    0,
+    [],
+    governance,
+  ]);
+  await verify(await validation.getAddress(), [
+    await registry.getAddress(),
+    await stake.getAddress(),
+    governance,
+  ]);
+  await verify(await reputation.getAddress(), [governance]);
+  await verify(await dispute.getAddress(), [
+    await registry.getAddress(),
+    appealFee,
+    disputeWindow,
+    moderator,
+    governance,
+  ]);
+  await verify(await attestation.getAddress(), [
+    ensConfig.registry,
+    nameWrapperAddress,
+  ]);
+  await verify(await identity.getAddress(), [
+    ethers.ZeroAddress,
+    ethers.ZeroAddress,
+    await reputation.getAddress(),
+    ethers.ZeroHash,
+    ethers.ZeroHash,
+  ]);
+  if (typeof args.arbitrator === 'string') {
+    await verify(activeDispute, [
+      await registry.getAddress(),
+      args.arbitrator,
+      governance,
+    ]);
+  }
+  await verify(await nft.getAddress(), ['Cert', 'CERT', governance]);
+  await verify(await tax.getAddress(), [
+    'ipfs://policy',
+    'All taxes on participants; contract and owner exempt',
+  ]);
+  await verify(await feePool.getAddress(), [
+    await stake.getAddress(),
+    burnPct,
+    treasury,
+  ]);
+  await verify(await platformRegistry.getAddress(), [
+    await stake.getAddress(),
+    await reputation.getAddress(),
+    minPlatformStake,
+    governance,
+  ]);
+  await verify(await jobRouter.getAddress(), [
+    await platformRegistry.getAddress(),
+    governance,
+  ]);
+  await verify(await incentives.getAddress(), [
+    await stake.getAddress(),
+    await platformRegistry.getAddress(),
+    await jobRouter.getAddress(),
+    governance,
+  ]);
+  await verify(await pause.getAddress(), [
+    await registry.getAddress(),
+    await stake.getAddress(),
+    await validation.getAddress(),
+    await dispute.getAddress(),
+    await platformRegistry.getAddress(),
+    await feePool.getAddress(),
+    await reputation.getAddress(),
+    await committee.getAddress(),
+    governance,
+  ]);
+  await verify(await installer.getAddress(), []);
+
+  await incentives.connect(governanceSigner).stakeAndActivate(0);
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

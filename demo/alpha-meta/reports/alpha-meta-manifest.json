@@ -1,0 +1,82 @@
+{
+  "generatedAt": "2025-10-20T17:36:42.010Z",
+  "root": "/workspace/AGIJobsv0",
+  "files": 15,
+  "entries": [
+    {
+      "path": "demo/alpha-meta/config/mission@alpha-meta.json",
+      "sha256": "8603981e101b0b63d5ddb0d56f71792c7910bb6dc3f6ecf422321333432b9b17",
+      "bytes": 16596
+    },
+    {
+      "path": "demo/alpha-meta/reports/alpha-meta-ci-verification.json",
+      "sha256": "96d62ca8c956d1bca25a42f8983072f0ce512e3d17fae4dac9f067f18442849f",
+      "bytes": 1493
+    },
+    {
+      "path": "demo/alpha-meta/reports/alpha-meta-full-run.json",
+      "sha256": "1e76f87b64fcca9e9d75765430c62cbe784eb67c5d205520e70475fee50ab390",
+      "bytes": 3394
+    },
+    {
+      "path": "demo/alpha-meta/reports/alpha-meta-full-run.md",
+      "sha256": "803d80f589c9e3765b89ac3208e29bf447171661392b3311854ca60da16e2fd8",
+      "bytes": 3617
+    },
+    {
+      "path": "demo/alpha-meta/reports/alpha-meta-governance-dashboard.html",
+      "sha256": "d07335b353db2313bfad165d57b065384775f29251d5792782ea13db282e41ad",
+      "bytes": 27078
+    },
+    {
+      "path": "demo/alpha-meta/reports/alpha-meta-governance-report.md",
+      "sha256": "9e12f53971b44b119cccd3d03f89fbad2d578373080402a0d3ecb6e8256b7142",
+      "bytes": 18066
+    },
+    {
+      "path": "demo/alpha-meta/reports/alpha-meta-governance-summary.json",
+      "sha256": "08c278cc478107a1cf09dbcadfa078367b696f09ccb474decf2a6ac8a987906b",
+      "bytes": 21517
+    },
+    {
+      "path": "demo/alpha-meta/reports/alpha-meta-governance-validation.json",
+      "sha256": "39e8659504cec4f807aba78dac916b2ff7cf7408b39aa836c6d5bcbcd5416e9d",
+      "bytes": 13466
+    },
+    {
+      "path": "demo/alpha-meta/reports/alpha-meta-governance-validation.md",
+      "sha256": "3ebd24796629c8370051413a6df1852233a3094c5e3aa9b2ab5ba01d57a5dc31",
+      "bytes": 11987
+    },
+    {
+      "path": "demo/alpha-meta/reports/alpha-meta-owner-diagnostics.json",
+      "sha256": "5e438359c145b8824d2e9e507766ef819f54f67a04c5304e37f0aa41cd6a2fc5",
+      "bytes": 19396
+    },
+    {
+      "path": "demo/alpha-meta/reports/alpha-meta-owner-diagnostics.md",
+      "sha256": "ad00a160e96ce1accd53e4cec295e4762284b3d01bd910376400b9a638ca3657",
+      "bytes": 949
+    },
+    {
+      "path": "demo/alpha-meta/reports/alpha-meta-owner-matrix.json",
+      "sha256": "c07c6a1e48e9b7f8625283a6ea02e2a01abb6e80d185d739de8f50e87ba11d70",
+      "bytes": 5205
+    },
+    {
+      "path": "demo/alpha-meta/reports/alpha-meta-owner-matrix.md",
+      "sha256": "9f4b7a42e929d7c8f3d21e7fa7def32f559baff9b70877feb4481a07bd001a96",
+      "bytes": 1814
+    },
+    {
+      "path": "demo/alpha-meta/reports/alpha-meta-triangulation.json",
+      "sha256": "6598afa3ddb7188b6a6303dd4589695910e23be4dedfd3448340714d11b76009",
+      "bytes": 4774
+    },
+    {
+      "path": "demo/alpha-meta/reports/alpha-meta-triangulation.md",
+      "sha256": "256efc47ed3d55f477e3c768ef209774ed8b8f1da6206bfd6531346fe9a08dfb",
+      "bytes": 1946
+    }
+  ]
+}
